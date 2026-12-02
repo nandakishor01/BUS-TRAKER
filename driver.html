@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ml">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Driver · ലൊക്കേഷൻ അയക്കുക</title>
+<style>
+body{margin:0;padding:20px;font:18px/1.5 "Noto Sans Malayalam","Noto Sans Kannada",system-ui,sans-serif;background:#10191b;color:#eef3f2;max-width:560px;margin:auto}
+h2{margin:0 0 8px}
+select,button{width:100%;padding:16px;font:inherit;border-radius:10px;border:0;margin:8px 0}
+select{background:#18262a;color:#eef3f2;border:2px solid #4fc3c3}
+button{background:#f2a900;font-weight:700;color:#111}
+button.stop{background:#c0392b;color:#fff}
+button.alt{background:#4fc3c3}
+#msg,#acc{color:#9fb0b3;margin:6px 0}
+#msg.ok{color:#4cd081}#msg.err{color:#ff8a80}
+details{margin-top:28px;border-top:1px solid #2a3b40;padding-top:12px}
+summary{cursor:pointer;font-weight:700}
+</style>
+</head>
+<body>
+<h2>ബസ് ലൊക്കേഷൻ അയക്കുക<br><small style="font-weight:400">Send bus location · ಬಸ್ ಸ್ಥಳ ಕಳುಹಿಸಿ</small></h2>
+<select id="bus" aria-label="Bus number"></select>
+<button id="btn">തുടങ്ങുക · Start · ಪ್ರಾರಂಭ</button>
+<p id="msg">ഫോണിൽ Location (GPS) ഓൺ ആക്കി, ഈ പേജ് തുറന്ന് സ്ക്രീൻ ഓൺ ആക്കി വെക്കുക.</p>
+<p id="acc"></p>
+
+<details>
+  <summary>📍 സ്റ്റോപ്പ് ലൊക്കേഷൻ രേഖപ്പെടുത്തുക · Record stop · ಸ್ಟಾಪ್ ಗುರುತಿಸಿ</summary>
+  <p style="color:#9fb0b3;font-size:.9rem">ബസ് ഒരു സ്റ്റോപ്പിൽ എത്തുമ്പോൾ ആ സ്റ്റോപ്പ് തിരഞ്ഞെടുത്ത് ബട്ടൺ അമർത്തുക. ആ സ്ഥലത്തിൻ്റെ ശരിയായ GPS മാപ്പിൽ സേവ് ആകും.</p>
+  <select id="stopSel" aria-label="Stop"></select>
+  <button id="saveStop" class="alt">ഞാൻ ഇപ്പോൾ ഈ സ്റ്റോപ്പിൽ ആണ് · I'm at this stop</button>
+  <p id="stopMsg" style="color:#9fb0b3"></p>
+</details>
+
+<script src="config.js"></script>
+<script src="routes.js"></script>
+<script>
+"use strict";
+const FB = FIREBASE_URL.replace(/\/+$/,"");
+const $ = id => document.getElementById(id);
+const bus=$("bus"), btn=$("btn"), msg=$("msg"), acc=$("acc");
+const canon = s => ALIAS[s] || s;
+const fbKey = s => canon(s).replace(/[.#$\[\]\/]/g,"_");
+const say=(t,c)=>{msg.textContent=t;msg.className=c||"";};
+
+ROUTES.forEach(r=>bus.add(new Option("ബസ് / Bus "+r.number+"  ·  "+r.stops[0]+" → "+r.stops[r.stops.length-1], r.id)));
+const stopSel=$("stopSel");
+[...new Set(ROUTES.flatMap(r=>r.stops).map(canon))].sort().forEach(s=>{
+  const b=STOPS[s]||[]; stopSel.add(new Option([b[0],s,b[1]].filter(Boolean).join(" · "), s));
+});
+
+let watch=null, timer=null, lock=null, last=null, sentId=null;
+
+async function getLock(){ try{ lock=await navigator.wakeLock.request("screen"); }catch(e){} }
+document.addEventListener("visibilitychange",()=>{ if(watch!==null && document.visibilityState==="visible") getLock(); });
+
+async function send(){
+  if(!last) return;
+  const id=bus.value;
+  try{
+    const r=await fetch(FB+"/buses/"+encodeURIComponent(id)+".json",{method:"PUT",
+      body:JSON.stringify({lat:last.latitude,lng:last.longitude,acc:Math.round(last.accuracy||0),
+        speed:last.speed==null?null:Math.round(last.speed*3.6), t:{".sv":"timestamp"}})});
+    if(!r.ok){
+      say(r.status===401||r.status===403
+        ? "⚠ അയക്കാൻ പറ്റിയില്ല: Firebase Rules (Permission denied). firebase-rules.json Publish ചെയ്യുക."
+        : "⚠ അയക്കാൻ പറ്റിയില്ല (കോഡ് "+r.status+"). config.js-ലെ FIREBASE_URL നോക്കുക.","err");
+      return;
+    }
+    sentId=id; say("അയച്ചു ✔ Sent ✔  "+new Date().toLocaleTimeString(),"ok");
+  }catch(e){ say("⚠ ഇൻ്റർനെറ്റ് ഇല്ല / No internet. വീണ്ടും ശ്രമിക്കുന്നു…","err"); }
+}
+
+async function start(){
+  if(!window.isSecureContext){ say("⚠ ഈ പേജ് HTTPS-ൽ (https://...) തുറക്കണം. ഇല്ലെങ്കിൽ GPS പ്രവർത്തിക്കില്ല.","err"); return; }
+  if(!navigator.geolocation){ say("⚠ ഈ ബ്രൗസറിൽ GPS ഇല്ല. Chrome ഉപയോഗിക്കുക.","err"); return; }
+  await getLock();
+  bus.disabled=true;
+  watch=navigator.geolocation.watchPosition(p=>{
+    last=p.coords; acc.textContent="GPS accuracy: ±"+Math.round(p.coords.accuracy)+" m";
+    if(!timer){ send(); timer=setInterval(send,5000); }   // നിശ്ചലമായി നിന്നാലും ഓരോ 5 സെക്കൻഡിലും അയക്കും
+  },e=>{
+    say(e.code===1 ? "⚠ Location അനുമതി നിരസിച്ചു. Browser settings → Site settings → Location → Allow ചെയ്യുക."
+      : "⚠ Location പ്രശ്നം: "+e.message,"err");
+  },{enableHighAccuracy:true,maximumAge:0,timeout:20000});
+  btn.textContent="നിർത്തുക · Stop · ನಿಲ್ಲಿಸಿ"; btn.className="stop";
+  say("GPS കിട്ടാൻ കാത്തിരിക്കുന്നു…");
+}
+async function stop(){
+  navigator.geolocation.clearWatch(watch); watch=null;
+  clearInterval(timer); timer=null; last=null;
+  try{ lock&&lock.release(); }catch(e){}
+  bus.disabled=false;
+  btn.textContent="തുടങ്ങുക · Start · ಪ್ರಾರಂಭ"; btn.className="";
+  if(sentId){ try{ await fetch(FB+"/buses/"+encodeURIComponent(sentId)+".json",{method:"DELETE"}); }catch(e){} sentId=null; }
+  say("നിർത്തി · Stopped."); acc.textContent="";
+}
+btn.onclick=()=> watch!==null ? stop() : start();
+
+/* ---------- സ്റ്റോപ്പ് ലൊക്കേഷൻ രേഖപ്പെടുത്തൽ ---------- */
+$("saveStop").onclick=()=>{
+  const m=$("stopMsg"), s=stopSel.value;
+  if(!window.isSecureContext||!navigator.geolocation){ m.textContent="⚠ HTTPS/GPS ഇല്ല."; return; }
+  m.textContent="GPS എടുക്കുന്നു…";
+  navigator.geolocation.getCurrentPosition(async p=>{
+    if(p.coords.accuracy>60){ m.textContent="⚠ GPS accuracy കുറവാണ് (±"+Math.round(p.coords.accuracy)+" m). തുറസ്സായ സ്ഥലത്ത് നിന്ന് വീണ്ടും ശ്രമിക്കുക."; return; }
+    try{
+      const r=await fetch(FB+"/stops/"+encodeURIComponent(fbKey(s))+".json",{method:"PUT",
+        body:JSON.stringify({lat:p.coords.latitude,lng:p.coords.longitude,acc:Math.round(p.coords.accuracy),t:{".sv":"timestamp"}})});
+      m.textContent=r.ok ? "സേവ് ചെയ്തു ✔ "+s : "⚠ സേവ് ആയില്ല ("+r.status+"). Firebase Rules നോക്കുക.";
+    }catch(e){ m.textContent="⚠ ഇൻ്റർനെറ്റ് ഇല്ല."; }
+  },e=>{ m.textContent="⚠ "+e.message; },{enableHighAccuracy:true,timeout:20000,maximumAge:0});
+};
+</script>
+</body>
+</html>
